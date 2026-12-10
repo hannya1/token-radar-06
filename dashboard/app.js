@@ -1,0 +1,81 @@
+/* Launch Aperture v2: local data, explicit assumptions, deterministic rendering. */
+'use strict';
+(() => {
+  const D = window.LAUNCH_APERTURE_DATA;
+  if (!D) { document.querySelector('main').textContent = 'Build first: data.js must sit beside this page.'; return; }
+  const Q = id => document.getElementById(id), E = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const N = (n, p = 6) => Number(n).toFixed(p), pct = n => N(n * 100, 1) + '%';
+  const usd = n => new Intl.NumberFormat('en-US', {style:'currency',currency:'USD',maximumFractionDigits:2}).format(n);
+  const money = n => { const a = Math.abs(n); return a >= 1e9 ? '$'+N(n/1e9,2)+'B' : a >= 1e6 ? '$'+N(n/1e6,2)+'M' : a >= 1e3 ? '$'+N(n/1e3,1)+'K' : usd(n); };
+  const ds = D.dossier, V = ds.odds.validation, S = ds.size_curve, H = S.held_out, F = ds.farm, A = ds.accounting;
+  const band = r => '#'+Number(N(r.rank_low,1))+'–'+Number(N(r.rank_high,1));
+  const badge = v => '<span class="badge '+E(v)+'">'+E(v)+'</span>';
+  const table = (heads, rows) => '<div class="table-wrap"><table><thead><tr>'+heads.map(x=>'<th>'+E(x)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(c=>'<td>'+c+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  const link = r => '<a href="#detail-'+E(r.slug)+'">'+E(r.name)+'</a>';
+  const curve = t => Math.exp(S.intercept + S.slope * Math.log(t));
+  const comps = D.comps.map(c => { const p = curve(c.tvl_usd); return {...c, curve_usd:p, miss_x:Math.max(c.mcap_usd/p,p/c.mcap_usd)}; }).sort((a,b)=>b.tvl_usd-a.tvl_usd);
+  Q('snapshot').textContent = D.as_of+' / '+D.model;
+  Q('hero-evidence').textContent = `CV Brier/AUC ${N(V.cv.brier,4)}/${N(V.cv.auc,4)} vs round 5 ${N(V.round5_base5_same_harness.cv.brier,4)}/${N(V.round5_base5_same_harness.cv.auc,4)}; H1 ${N(V.h1.brier,4)}/${N(V.h1.auc,4)}, H2 ${N(V.h2.brier,4)}/${N(V.h2.auc,4)}; ${ds.bootstrap.B} bootstrap refits. Brier improves; holdout AUCs effectively tie.`;
+  const kpi = (label, value, note) => '<div class="kpi"><span class="eyebrow">'+E(label)+'</span><strong>'+E(value)+'</strong><small>'+E(note)+'</small></div>';
+  Q('kpis').innerHTML = ['cv','h1','h2'].map(k=>kpi(k==='cv'?'Ensemble · CV':k.toUpperCase()+' · holdout',N(V[k].brier,4)+' / '+N(V[k].auc,4),'Brier ↓ / AUC ↑')).join('')+kpi('Size miss · TVL split','×'+N(H.ols_median_miss_x,2),'Every fifth held out · not temporal')+kpi('P25–P75 coverage',pct(H.coverage_p25_p75),'Descriptive · same residuals')+kpi('Snapshot accounting',A.total_protocols+' / '+A.total_protocols,'Every protocol accounted for');
+  Q('integrity').textContent = `${A.total_protocols} accounted = ${A.ranked} ranked + ${A.set_aside} pre-token set aside + ${A.token_bearing} token-bearing; watchlist ${A.watchlist_in_board}/${A.watchlist_total}`;
+  Q('verdict-totals').innerHTML = Object.entries(D.verdicts).map(([k,v])=>'<div class="tally">'+badge(k)+'<b>'+v+' protocols</b></div>').join('');
+  for (const [id, values] of [['category',D.rows.map(r=>r.category)],['chain',D.rows.flatMap(r=>r.chains)]]) Q(id).innerHTML += [...new Set(values)].sort().map(v=>'<option>'+E(v)+'</option>').join('');
+  let key='rank', direction=1, shown=[];
+  function cloud(rows) {
+    const W=320, left=43, right=305, top=15, bottom=217;
+    const xs=D.rows.map(r=>Math.log10(r.tvl_usd)), ys=D.rows.map(r=>Math.log10(r.implied_value_usd));
+    const xmin=Math.floor(Math.min(...xs)), xmax=Math.ceil(Math.max(...xs)), ymin=Math.floor(Math.min(...ys)), ymax=Math.ceil(Math.max(...ys));
+    const X=x=>left+(x-xmin)/(xmax-xmin)*(right-left), Y=y=>bottom-(y-ymin)/(ymax-ymin)*(bottom-top);
+    let svg='';
+    for(let x=xmin;x<=xmax;x++) svg+=`<line x1="${X(x)}" x2="${X(x)}" y1="${top}" y2="${bottom}" stroke="#263743"/><text x="${X(x)}" y="233" fill="#91a6b3" text-anchor="middle" font-size="9">${x}</text>`;
+    for(let y=ymin;y<=ymax;y++) svg+=`<line x1="${left}" x2="${right}" y1="${Y(y)}" y2="${Y(y)}" stroke="#263743"/><text x="34" y="${Y(y)+3}" fill="#91a6b3" text-anchor="end" font-size="9">${y}</text>`;
+    svg+=`<line x1="${X(xmin)}" y1="${Y(Math.log10(curve(10**xmin)*.5))}" x2="${X(xmax)}" y2="${Y(Math.log10(curve(10**xmax)*.5))}" stroke="#62d5c3" stroke-dasharray="4 4"/>`;
+    for (const r of rows) svg+=`<a href="#detail-${E(r.slug)}"><circle cx="${X(Math.log10(r.tvl_usd))}" cy="${Y(Math.log10(r.implied_value_usd))}" r="3" opacity=".8" fill="${{FARM:'#b8f57b',MARGINAL:'#edbd69',SKIP:'#ed8b8b'}[r.verdict]}"><title>${E(r.name)} · ${money(r.implied_value_usd)}</title></circle></a>`;
+    Q('cloud').innerHTML=svg+'<text x="175" y="256" text-anchor="middle" fill="#91a6b3" font-size="10">log₁₀ TVL / USD</text><text transform="translate(12 120) rotate(-90)" text-anchor="middle" fill="#91a6b3" font-size="10">log₁₀ implied / USD</text>';
+  }
+  function board() {
+    const search=Q('search').value.toLowerCase();
+    shown=D.rows.filter(r=>(!Q('verdict').value||r.verdict===Q('verdict').value)&&(!Q('category').value||r.category===Q('category').value)&&(!Q('chain').value||r.chains.includes(Q('chain').value))&&(!search||(r.name+' '+r.slug+' '+r.category).toLowerCase().includes(search))).sort((a,b)=>direction*(typeof a[key]==='number'?a[key]-b[key]:String(a[key]).localeCompare(String(b[key])))||a.rank-b.rank);
+    Q('board-count').textContent = `${shown.length} / ${D.rows.length} protocols · ${shown.filter(r=>D.watchlist.includes(r.slug)).length} watchlist shown · Sort: ${key} ${direction===1?'↑':'↓'} · Click a protocol to inspect`;
+    Q('board-rows').innerHTML=shown.map(r=>'<tr><td>#'+r.rank+'</td><td>'+link(r)+'</td><td>'+E(r.category)+'</td><td>'+money(r.tvl_usd)+'</td><td>'+money(r.implied_value_usd)+'</td><td>'+pct(r.odds)+'</td><td>'+band(r)+'</td><td>'+badge(r.verdict)+'</td><td>'+usd(r.net_per_hour_usd)+'</td></tr>').join('') || '<tr><td colspan="9">No protocols match these filters.</td></tr>';
+    document.querySelectorAll('[data-key]').forEach(th=>th.setAttribute('aria-sort',th.dataset.key===key?(direction===1?'ascending':'descending'):'none'));
+    cloud(shown);
+  }
+  ['search','verdict','category','chain'].forEach(id=>Q(id).addEventListener('input',board));
+  document.querySelectorAll('[data-key]').forEach(th=>{ th.tabIndex=0; const sort=()=>{direction=key===th.dataset.key?-direction:1;key=th.dataset.key;board();}; th.addEventListener('click',sort); th.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();sort();}}); });
+  function download(kind) {
+    const fields=['rank','slug','name','category','chains','tvl_usd','implied_value_usd','odds','rank_low','rank_high','verdict','net_per_hour_usd'];
+    const quote=x=>'"'+String(Array.isArray(x)?x.join(';'):x).replace(/"/g,'""')+'"';
+    const text=kind==='json'?JSON.stringify(shown,null,2):fields.join(',')+'\n'+shown.map(r=>fields.map(k=>quote(r[k])).join(',')).join('\n');
+    const url=URL.createObjectURL(new Blob([text],{type:kind==='json'?'application/json':'text/csv'})), a=document.createElement('a');a.href=url;a.download='launch-aperture.'+kind;a.click();URL.revokeObjectURL(url);
+  }
+  ['csv','json'].forEach(k=>Q(k).onclick=()=>download(k));
+  function tab(id) { document.body.classList.remove('shot-detail'); ['board','live','proof','detail'].forEach(k=>Q(k).hidden=k!==id);document.querySelectorAll('[data-tab]').forEach(b=>b.classList.toggle('active',b.dataset.tab===id)); }
+  document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{location.hash=b.dataset.tab;});
+  const peerTable=cs=>table(['Protocol','TVL','Actual cap','Curve prediction','Miss ×'],cs.map(c=>[E(c.name),money(c.tvl_usd),money(c.mcap_usd),money(c.curve_usd),N(c.miss_x,2)]));
+  function detail(r) {
+    tab('detail');document.body.classList.add('shot-detail');
+    const stat=(l,v,n='')=>'<div class="stat"><span class="eyebrow">'+l+'</span><strong>'+v+'</strong><small>'+n+'</small></div>';
+    const neighbours=D.rows.filter(n=>Math.abs(n.rank-r.rank)<=1), peers=comps.filter(c=>c.category===r.category).slice(0,6), tx=r.farm_steps.reduce((sum,s)=>sum+Number(s.match(/Txs: (\d+)/)?.[1]||0),0);
+    Q('detail').innerHTML=`<div class="detail-heading"><div><span class="eyebrow">PROTOCOL DOSSIER / #${r.rank} OF ${D.count} · BOOTSTRAP RANK ${band(r)}</span><h2>${E(r.name)} ${badge(r.verdict)}</h2><p>${E(r.category)} · ${E(r.chains.join(' / '))}</p></div><a href="#board">← Back to board</a></div><div class="detail-grid">${stat('TVL',money(r.tvl_usd),'Snapshot capital')}${stat('Conditional curve',money(r.curve_usd),'If valued like priced peers')}${stat('Token-presence odds',pct(r.odds),'50/50 ridge-logit ensemble')}${stat('Implied value',money(r.implied_value_usd),'Curve × odds')}${stat('Curve P25–P75',money(r.implied_low_usd)+' – '+money(r.implied_high_usd),'Residual ratios × implied')}${stat('Bootstrap P10–P90',money(r.implied_p10_usd)+' – '+money(r.implied_p90_usd),ds.bootstrap.B+' refits · implied value')}${stat('Net per hour',usd(r.net_per_hour_usd),F.hours+' hours · net '+usd(r.net_usd))}${stat('T-bill alternative',usd(F.tbill_gain_usd),'Same $'+F.deposit_usd+' / '+F.weeks+' weeks')}</div><p class="arithmetic">VALUE ARITHMETIC: ${usd(r.curve_usd)} × ${pct(r.odds)} = ${usd(r.implied_value_usd)} implied (display values rounded).</p><div class="detail-columns"><div class="panel"><span class="eyebrow">RELATIVE POSITION</span><h3>Side-by-side neighbours</h3>${table(['Rank','Protocol','TVL','Implied','Net/h'],neighbours.map(n=>['#'+n.rank,link(n),money(n.tvl_usd),money(n.implied_value_usd),usd(n.net_per_hour_usd)]))}<h3>Priced peers · ${E(r.category)}</h3>${peers.length?peerTable(peers):'<p class="muted">No priced peer in this category. The curve pools all 128 comps.</p>'}</div><div class="panel"><span class="eyebrow">ASSUMPTIONS YOU CAN CHANGE</span><h3>What-if farm economics</h3><div class="dials">${[['share','Drop share',.5,20,.5,F.drop_share*100],['farmers','Farmers',500,10000,100,F.farmers],['deposit','Deposit / USD',50,1000,50,F.deposit_usd]].map(([id,label,min,max,step,value])=>`<label>${label}<output id="${id}-value"></output><input id="dial-${id}" aria-label="${label}" type="range" min="${min}" max="${max}" step="${step}" value="${value}"></label>`).join('')}</div><div id="scenario" class="scenario" aria-live="polite"></div><p class="tbill">Base-case net ${usd(r.net_usd)} vs T-bill gain ${usd(F.tbill_gain_usd)} → difference ${usd(r.net_usd-F.tbill_gain_usd)}.</p><p class="muted">Deposit scales the assumed allocation pro rata. Principal recovery, equal allocation and a claimable drop are assumptions. Odds enter once; no opportunity cost of work or principal loss is deducted.</p></div></div><div class="panel" style="margin-top:18px"><span class="eyebrow">HYPOTHETICAL CATEGORY ROUTE</span><h3>10 steps · ${usd(F.gas_usd)} gas · ${F.hours} h · ${tx} transactions · ${F.weeks} weeks</h3><ol class="route">${r.farm_steps.map(s=>'<li>'+E(s)+'</li>').join('')}</ol></div>`;
+    function whatif(){const share=+Q('dial-share').value/100,farmers=+Q('dial-farmers').value,deposit=+Q('dial-deposit').value,allocation=r.implied_value_usd/farmers*deposit/F.deposit_usd,drop=allocation*share,net=drop-F.gas_usd,rate=net/F.hours,tbill=F.tbill_gain_usd*deposit/F.deposit_usd;Q('share-value').textContent=pct(share);Q('farmers-value').textContent=farmers.toLocaleString('en-US');Q('deposit-value').textContent=usd(deposit);Q('scenario').innerHTML=`Drop <b>${usd(drop)}</b> − gas ${usd(F.gas_usd)} = net <b>${usd(net)}</b> · ${usd(rate)}/h ${badge(rate>=100?'FARM':rate>=0?'MARGINAL':'SKIP')}<br>Break-even share: <b>${pct(F.gas_usd/allocation)}</b>. T-bill hurdle share: ${pct((F.gas_usd+tbill)/allocation)}. At this deposit, T-bill gain ${usd(tbill)}; excess net ${usd(net-tbill)}.`;}
+    ['share','farmers','deposit'].forEach(id=>Q('dial-'+id).oninput=whatif);whatif();window.scrollTo(0,0);
+  }
+  Q('live-table').innerHTML=table(['Protocol','Category','TVL','Actual cap','Curve prediction','Miss ×'],comps.map(c=>[E(c.name),E(c.category),money(c.tvl_usd),money(c.mcap_usd),money(c.curve_usd),N(c.miss_x,2)]));
+  function proof(){
+    const base=V.round5_base5_same_harness, B=ds.bootstrap;
+    let html='<p>Implied value = conditional size curve × token-presence odds. Full evidence below is fitted from the sealed snapshot. See METHOD.md for eligibility and limits.</p><h3>Validation · ensemble versus round 5 on the same harness</h3>'+table(['Test','n','Ensemble Brier','AUC','Round-5 Brier','AUC','Constant Brier / AUC'],['cv','h1','h2'].map(k=>[E(k.toUpperCase()+' · '+V[k].method),V[k].n_test,N(V[k].brier),N(V[k].auc),N(base[k].brier),N(base[k].auc),N(V[k].constant_baseline_brier)+' / '+N(V[k].constant_baseline_auc)]))+`<p>Targets: Brier ≤ ${V.targets.brier_max}; AUC ≥ ${V.targets.auc_min}. Both CV targets missed. Brier improves on all three tests; holdout AUCs effectively tie, slightly lower on H1.</p><h3>Kept / dropped value signals · all ${ds.term_selection.length} candidates</h3>`+table(['Term','Decision','Evidence','Two-held-out-tests'],ds.term_selection.map(t=>[t.term,t.decision,t.evidence,t.two_held_out_tests].map(E)));
+    html+='<h3>Ensemble specification · both components</h3><p>'+E(ds.odds.form)+'<br>'+E(ds.odds.preprocessing)+'<br>'+E(ds.odds.fitting)+'</p>';
+    ds.odds.components.forEach(c=>{html+='<h3>Logit '+E(c.name)+' · blend weight 0.5</h3><p>Global intercept '+N(c.weights[0])+'. Penalties: '+E(JSON.stringify(c.penalties))+'.</p>'+table(['Feature','Weight','Training mean','Training scale'],c.features.map((f,i)=>[E(f),N(c.weights[i+1]),N(c.means[i]),N(c.scales[i])]))+'<details><summary>All category intercepts · component '+E(c.name)+'</summary>'+table(['Category','Intercept'],Object.entries(c.category_intercepts).map(([k,v])=>[E(k),N(v)]))+'</details>';});
+    html+='<h3>Penalty evidence</h3>';
+    Object.entries(ds.odds.penalty_grid).forEach(([k,g])=>{html+='<p>Component '+E(k)+': '+E(g.method)+'</p>'+table(['Feature ridge','Category ridge','CV Brier','CV AUC'],g.cells.map(c=>[c.feature,c.category,N(c.brier??c.mean_brier),N(c.auc??c.mean_auc)]));});
+    html+='<p>B keeps feature/category ridge 2/2 by design; this is not the minimum B-only grid cell.</p><h3>Bootstrap · refitting sensitivity</h3><p>B = '+B.B+'; seed '+B.seed+'. '+E(B.method)+'</p>';
+    B.weight_SEs.forEach(c=>{html+='<h3>Component '+E(c.component)+' · intercept + top weights</h3>'+table(['Term','Weight','Bootstrap SE'],c.intercept_and_top_features.map(w=>[E(w.name),N(w.weight),N(w.se)]));});
+    html+=`<h3>Band honesty · size curve</h3><p>${E(S.form)} = ${S.intercept} + ${S.slope} × ln(TVL); ${S.n_comps} comps, ${E(S.filter)}. OLS retained.</p>`+table(['Size test','Train / test','OLS miss ×','Huber miss ×'],[['Every fifth by TVL',H.n_train+' / '+H.n_test,N(H.ols_median_miss_x),N(H.huber_median_miss_x)],['80/20 seed 20261114',H.second_split.n_train+' / '+H.second_split.n_test,N(H.second_split.ols_median_miss_x),N(H.second_split.huber_median_miss_x)]])+`<p>P25–P75 factors: ${N(H.ratio_p25)}–${N(H.ratio_p75)}; coverage ${pct(H.coverage_p25_p75)}. ${E(ds.range.note)} Bootstrap implied P10–P90 and rank ranges measure refit sensitivity, not the market-cap residual band. The TVL split is not a temporal walk-forward test.</p><h3>Farm economics & T-bill comparison</h3><p>${E(F.drop_formula)}. Deposit ${usd(F.deposit_usd)}, gas ${usd(F.gas_usd)}, ${F.hours} hours, ${F.weeks} weeks. ${E(F.verdict_rule)}. Totals: ${F.plan_totals.minutes} minutes, ${F.plan_totals.transactions} transactions. ${E(JSON.stringify(F.verdicts))}.</p><p>T-bill: ${E(F.tbill_formula)} = ${usd(F.tbill_gain_usd)} (${F.tbill_gain_usd} USD unrounded). ${E(F.comparison)}</p><h3>Accounting</h3>`+table(['Bucket','Count'],Object.entries(A).map(([k,v])=>[E(k),v]))+'<h3>Method notes · honest limits</h3><ol>'+ds.method_notes.map(n=>'<li>'+E(n)+'</li>').join('')+'</ol>';
+    Q('proof-body').innerHTML=html;
+  }
+  proof();board();
+  function route(){const hash=decodeURIComponent(location.hash);if(hash.startsWith('#detail-')){const r=D.rows.find(r=>r.slug===hash.slice(8));if(r)detail(r);else tab('board');}else if(hash==='#filter-FARM'){Q('verdict').value='FARM';board();tab('board');}else tab(['#live','#proof'].includes(hash)?hash.slice(1):'board');}
+  window.addEventListener('hashchange',route);route();
+})();

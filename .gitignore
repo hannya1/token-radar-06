@@ -1,0 +1,10 @@
+kit/
+out/
+out2/
+bundle.tar.gz
+muse-usage.jsonl
+prompt-*.txt
+experiments/
+DESIGN.md
+STATUS.md
+SESSION-A-REPORT.md
